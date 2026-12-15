@@ -1,3 +1,9 @@
 * text=auto eol=lf
 *.py text eol=lf
+*.rs text eol=lf
 *.md text eol=lf
+*.toml text eol=lf
+*.c text eol=lf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.o binary

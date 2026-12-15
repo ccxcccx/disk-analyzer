@@ -4,15 +4,19 @@ Python 版 `disk_analyzer.py` 的 Rust + GUI 重写：同样「只读扫描 → 
 
 ## 界面
 
-- **概览**：总体积、文件/目录数、按类型分布、扩展名 Top、占用最大的目录（递归汇总）与文件
-- **清理计划**：可排序表格，按风险等级着色，支持搜索、勾选、按风险筛选、「只勾低风险」、导出 CSV
-- **删除结果**：成功/失败/跳过明细
+- **概览**：总体积、文件/目录数、读取失败/跳过链接数、按类型分布、扩展名 Top、占用最大的目录（递归汇总）与文件
+- **清理计划**：表格按风险等级着色，支持搜索、逐项勾选、风险筛选、「只勾低风险」、导出 CSV
+- **删除结果**：成功 / 失败 / 跳过明细
 
-扫描与删除都在后台线程执行，界面实时显示进度，可随时停止。
+扫描与删除都在后台线程执行，界面实时显示进度并可随时停止。
+
+## 环境要求
+
+- Rust 工具链，GNU 目标（`stable-x86_64-pc-windows-gnu`）
+- MinGW-w64 的 `gcc`（用于编译兼容补丁）
+- 依赖从 [rsproxy](https://rsproxy.cn) 镜像拉取，见 `.cargo/config.toml`；如不需要镜像可删除该文件
 
 ## 构建
-
-需要 Rust 工具链 + MinGW-w64（GNU 目标）。已提供一键脚本：
 
 ```bat
 build.bat            :: release
@@ -21,22 +25,25 @@ build.bat debug      :: debug
 
 产物：`target\release\disk-analyzer-gui.exe`（约 4.8 MB，无运行时依赖）。
 
-手动构建等价于：
+`build.bat` 里的 `RUSTUP_HOME` / `CARGO_HOME` / `GCC` 是按本机路径写的，换机器需要改这三行；
+或者直接用系统里已配置好的环境手动执行：
 
 ```bash
 gcc -c -O2 -o compat/woa_shim.o compat/woa_shim.c
-set RUSTFLAGS=-C link-arg=-Wl,--wrap=WaitOnAddress -C link-arg=-Wl,--wrap=WakeByAddressSingle -C link-arg=-Wl,--wrap=WakeByAddressAll -C link-arg=%CD%\compat\woa_shim.o
+export RUSTFLAGS="-C link-arg=-Wl,--wrap=WaitOnAddress -C link-arg=-Wl,--wrap=WakeByAddressSingle -C link-arg=-Wl,--wrap=WakeByAddressAll -C link-arg=$PWD/compat/woa_shim.o"
 cargo build --release
 ```
 
 ## 命令行参数
 
 ```bash
-disk-analyzer-gui.exe                       # 打开界面
-disk-analyzer-gui.exe --scan "D:\下载"      # 打开界面并立即扫描该目录
-disk-analyzer-gui.exe --selftest "D:\下载"  # 无界面自检，打印扫描结果
-disk-analyzer-gui.exe --selftest "D:\下载" --delete   # 额外测试删除最低风险项
+disk-analyzer-gui.exe                                  # 打开界面
+disk-analyzer-gui.exe --scan "D:\下载"                 # 打开界面并立即扫描该目录
+disk-analyzer-gui.exe --selftest "D:\下载"             # 无界面自检，打印扫描结果
+disk-analyzer-gui.exe --selftest "D:\下载" --delete    # 额外测试删除最低风险项
 ```
+
+`--selftest` 不需要图形环境，可用于构建后的自动验证。
 
 ## 规则与安全
 
@@ -65,8 +72,10 @@ disk-analyzer-gui.exe --selftest "D:\下载" --delete   # 额外测试删除最�
 `compat/woa_shim.c` 解决一个具体问题：部分 Windows 10（如 19045 的某些版本）的
 `kernel32.dll` 不导出 `WaitOnAddress` / `WakeByAddress*`，而 Rust 的 GNU 标准库把
 这些符号导入到 `KERNEL32.dll`，导致程序一启动就报 `0xc0000139`
-`STATUS_ENTRYPOINT_NOT_FOUND`。补丁用链接器 `--wrap` 把调用转发到
-`kernelbase.dll`（Vista 起一直存在）。如果目标机器不在此列，可以不用它。
+`STATUS_ENTRYPOINT_NOT_FOUND`（连 cargo 的 build script 都跑不起来）。
+
+补丁用链接器的 `--wrap` 把调用转发到 `kernelbase.dll`（Vista 起一直存在）。
+如果你的目标机器不受影响，可以去掉这个补丁直接构建。
 
 ## 结构
 
