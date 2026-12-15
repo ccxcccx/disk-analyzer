@@ -1,8 +1,13 @@
 # disk-analyzer 磁盘清理分析工具
 
-一个**只读优先、可审计**的磁盘空间分析脚本：扫描目录 → 生成可编辑的清理计划 → 人工确认 → 安全删除（默认进回收站）。
+一个**只读优先、可审计**的磁盘空间分析工具：扫描目录 → 生成可编辑的清理计划 → 人工确认 → 安全删除（默认进回收站）。
 
-不依赖第三方库，Windows / Linux / macOS 通用，Python 3.9+。
+提供两个版本，规则与安全机制一致：
+
+| 版本 | 位置 | 形态 |
+|---|---|---|
+| **Python 命令行版** | [`disk_analyzer.py`](disk_analyzer.py) | 单文件脚本，无第三方依赖，Windows / Linux / macOS |
+| **Rust 图形版** | [`rust/`](rust/) | 原生 GUI，并行扫描，单个 exe，见 [rust/README.md](rust/README.md) |
 
 [English](#english) | [中文](#中文)
 
@@ -10,11 +15,11 @@
 
 ## 为什么用它
 
-`du` / WizTree 告诉你哪里大，但不告诉你**哪些能删**。这个脚本把"分析"和"删除"拆成两段：
+`du` / WizTree 告诉你哪里大，但不告诉你**哪些能删**。这个工具把"分析"和"删除"拆成两段：
 
-1. **扫描只读**，输出 `plan.csv` 清理计划，每项都写明判断依据（临时文件、缓存目录、安装包、重复文件、长期未修改……）和风险等级；
-2. 你在表里逐行确认，把 `delete` 改成 `yes`；
-3. 删除前先**预演**，真正删除时默认**进回收站**，并写删除日志。
+1. **扫描只读**，输出清理计划，每项都写明判断依据（临时文件、缓存目录、安装包、重复文件、长期未修改……）和风险等级；
+2. 你逐行确认——命令行版改 `plan.csv` 的 `delete` 列，GUI 版直接勾选；
+3. 删除前先**预演**，真正删除时默认**进回收站**，并记删除日志。
 
 删错了能还原，删过什么有账可查。
 
@@ -22,10 +27,20 @@
 
 - **占用分析**：按文件类型、扩展名、最大目录（递归汇总）、最大文件排名
 - **垃圾识别**：临时文件（`.tmp`、`~$` 开头、`.crdownload`、`.dmp`…）、缓存目录（`__pycache__`、`node_modules`、`cache`、`temp`…）
-- **重复文件**：大小 → 首 64KB 哈希 → 全量 blake2b 三级比对，每组自动保留最旧的一份
+- **重复文件**：大小 → 首 64KB 哈希 → 全量比对三级校验，每组自动保留最旧的一份
 - **陈旧文件**：超过 N 天未修改的大文件
 - **安装包/镜像**：`.iso` `.msi` `.dmg` `.apk` 等
 - **安全删除**：回收站 / 彻底删除、大小变动复核、系统路径保护、删除日志
+
+## 图形界面版（Rust）
+
+```bat
+cd rust
+build.bat
+target\release\disk-analyzer-gui.exe --scan "D:\下载"
+```
+
+界面分三页：**概览**（体积分布、最大目录/文件）、**清理计划**（可勾选表格，按风险着色，支持搜索/筛选/导出 CSV）、**删除结果**。详见 [rust/README.md](rust/README.md)。
 
 ## 安装
 
@@ -192,7 +207,10 @@ JUNK_DIR_NAMES = {"node_modules", "cache", "temp", ...}
 
 ## English
 
-**disk-analyzer** is a stdlib-only Python tool that turns disk-usage scanning into a reviewable cleanup plan.
+**disk-analyzer** turns disk-usage scanning into a reviewable cleanup plan. Two implementations share the same rules and safety model:
+
+- `disk_analyzer.py` — stdlib-only Python CLI (Windows/Linux/macOS)
+- `rust/` — native GUI built with egui (parallel scanning, single exe)
 
 ```bash
 python disk_analyzer.py scan "D:\Downloads" --min-size 50MB --dupes   # read-only scan
@@ -203,8 +221,10 @@ python disk_analyzer.py apply disk_report/plan.csv --yes               # send to
 
 - **Analysis**: usage by file type, extension, largest directories/files
 - **Candidates**: temp files, cache dirs, installers, duplicates, stale large files
-- **Safety**: read-only scan → editable CSV plan → dry-run → recycle bin by default, with delete log; system paths and reparse points are protected
+- **Safety**: read-only scan → editable plan → dry-run → recycle bin by default, with delete log; system paths and reparse points are protected
 
 Requires Python 3.9+. On Linux/macOS, install `send2trash` if you don't use `--permanent`.
+
+The GUI version lives in [`rust/`](rust/README.md).
 
 Licensed under MIT.

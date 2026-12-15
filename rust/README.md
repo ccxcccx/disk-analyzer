@@ -1,0 +1,82 @@
+# disk-analyzer GUI（Rust 版）
+
+Python 版 `disk_analyzer.py` 的 Rust + GUI 重写：同样「只读扫描 → 可审阅计划 → 安全删除」的三段式流程，但带图形界面、并行扫描，单个 exe 即可运行。
+
+## 界面
+
+- **概览**：总体积、文件/目录数、按类型分布、扩展名 Top、占用最大的目录（递归汇总）与文件
+- **清理计划**：可排序表格，按风险等级着色，支持搜索、勾选、按风险筛选、「只勾低风险」、导出 CSV
+- **删除结果**：成功/失败/跳过明细
+
+扫描与删除都在后台线程执行，界面实时显示进度，可随时停止。
+
+## 构建
+
+需要 Rust 工具链 + MinGW-w64（GNU 目标）。已提供一键脚本：
+
+```bat
+build.bat            :: release
+build.bat debug      :: debug
+```
+
+产物：`target\release\disk-analyzer-gui.exe`（约 4.8 MB，无运行时依赖）。
+
+手动构建等价于：
+
+```bash
+gcc -c -O2 -o compat/woa_shim.o compat/woa_shim.c
+set RUSTFLAGS=-C link-arg=-Wl,--wrap=WaitOnAddress -C link-arg=-Wl,--wrap=WakeByAddressSingle -C link-arg=-Wl,--wrap=WakeByAddressAll -C link-arg=%CD%\compat\woa_shim.o
+cargo build --release
+```
+
+## 命令行参数
+
+```bash
+disk-analyzer-gui.exe                       # 打开界面
+disk-analyzer-gui.exe --scan "D:\下载"      # 打开界面并立即扫描该目录
+disk-analyzer-gui.exe --selftest "D:\下载"  # 无界面自检，打印扫描结果
+disk-analyzer-gui.exe --selftest "D:\下载" --delete   # 额外测试删除最低风险项
+```
+
+## 规则与安全
+
+判断规则与 Python 版一致：
+
+| 类别 | 条件 | 风险 |
+|---|---|---|
+| 临时文件 | `Thumbs.db`、`~$*`、`*.tmp/.bak/.crdownload/.dmp` 等 | 低 |
+| 缓存/临时目录 | `__pycache__`、`node_modules`、`.cache`、`temp` 等 | 中 |
+| 安装包/镜像 | `.msi/.iso/.img/.dmg/.apk/.appx` | 中 |
+| 长期未修改 | 超过 N 天且大于阈值 | 中 |
+| 重复文件 | 内容完全相同，保留最旧一份 | 中 |
+| 超大文件 | 大于阈值 | 高 |
+
+安全机制：
+
+- 扫描只读，不修改任何文件
+- 勾选后仍需二次确认弹窗；默认**移入回收站**，可还原
+- 删除前复核：文件已不存在或大小变化则跳过
+- 系统保护：`C:\Windows`、`Program Files`、`pagefile.sys` 等永不列入计划，执行时再次拦截
+- 不跟随符号链接 / junction，避免死循环
+- 重复文件先按大小分组，再比首 64KB 哈希，最后逐字节精确比对
+
+## Windows 兼容性说明
+
+`compat/woa_shim.c` 解决一个具体问题：部分 Windows 10（如 19045 的某些版本）的
+`kernel32.dll` 不导出 `WaitOnAddress` / `WakeByAddress*`，而 Rust 的 GNU 标准库把
+这些符号导入到 `KERNEL32.dll`，导致程序一启动就报 `0xc0000139`
+`STATUS_ENTRYPOINT_NOT_FOUND`。补丁用链接器 `--wrap` 把调用转发到
+`kernelbase.dll`（Vista 起一直存在）。如果目标机器不在此列，可以不用它。
+
+## 结构
+
+```
+src/core.rs    扫描、规则、重复检测、删除
+src/main.rs    egui 界面
+compat/        Windows 符号兼容补丁
+build.bat      构建脚本
+```
+
+## 许可证
+
+MIT

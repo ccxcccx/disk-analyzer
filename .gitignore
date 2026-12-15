@@ -22,3 +22,5 @@ env/
 .DS_Store
 Thumbs.db
 *.swp
+rust/target/
+rust/compat/*.o
