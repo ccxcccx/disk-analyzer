@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod core;
+mod theme;
 
 use core::{
     delete_items, human_size, parse_size, scan, DeleteOutcome, Kind, PlanItem, Progress, Risk,
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use theme::Palette;
 
 fn main() -> eframe::Result<()> {
     // 自检模式：`disk-analyzer-gui --selftest <目录>` 走一遍扫描逻辑并打印结果，
@@ -33,6 +35,17 @@ fn main() -> eframe::Result<()> {
     } else {
         None
     };
+    // `--tab overview|plan|result` 指定启动后停在哪一页（配合 --scan 做截图验证）。
+    let start_tab = args
+        .iter()
+        .position(|a| a == "--tab")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| match s.as_str() {
+            "overview" => Some(Tab::Overview),
+            "plan" => Some(Tab::Plan),
+            "result" => Some(Tab::Result),
+            _ => None,
+        });
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -44,7 +57,7 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "磁盘分析清理工具",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, auto_scan)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, auto_scan, start_tab)))),
     )
 }
 
@@ -90,6 +103,8 @@ struct App {
     dark: bool,
     /// 启动时若带 `--scan`，在第一帧自动触发扫描。
     auto_scan: Option<String>,
+    /// 用 `--tab` 指定了起始页时不自动跳转。
+    keep_tab: Option<Tab>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -100,10 +115,15 @@ enum Tab {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, auto_scan: Option<String>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        auto_scan: Option<String>,
+        start_tab: Option<Tab>,
+    ) -> Self {
         install_fonts(&cc.egui_ctx);
-        let dark = true;
-        apply_theme(&cc.egui_ctx, dark);
+        let dark = false;
+        theme::apply(&cc.egui_ctx, dark);
+        theme::apply_typography(&cc.egui_ctx);
 
         let app = Self {
             root_input: auto_scan.clone().unwrap_or_else(default_root),
@@ -120,18 +140,23 @@ impl App {
             outcome: None,
             status: "选择目录后点击「开始扫描」。扫描只读取信息，不会改动任何文件。".into(),
 
-            tab: Tab::Overview,
+            tab: start_tab.unwrap_or(Tab::Overview),
             risk_filter: [true, true, true],
             search: String::new(),
             confirm: None,
             dark,
             auto_scan,
+            keep_tab: start_tab,
         };
         app
     }
 
     fn scanning(&self) -> bool {
         matches!(self.job, Job::Scanning { .. })
+    }
+
+    fn palette(&self) -> Palette {
+        theme::palette(self.dark)
     }
 
     fn busy(&self) -> bool {
@@ -237,7 +262,9 @@ impl App {
                             );
                             sort_plan(&mut res.plan);
                             self.result = Some(res);
-                            self.tab = Tab::Plan;
+                            if self.keep_tab.is_none() {
+                                self.tab = Tab::Plan;
+                            }
                         }
                         None => {
                             self.status = "扫描已取消。".into();
@@ -339,23 +366,60 @@ impl eframe::App for App {
         self.status_bar(ctx);
         self.confirm_dialog(ctx);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.result.is_none() && !self.scanning() {
-                self.empty_state(ui);
-                return;
-            }
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Overview, "概览");
-                ui.selectable_value(&mut self.tab, Tab::Plan, "清理计划");
-                ui.selectable_value(&mut self.tab, Tab::Result, "删除结果");
+        let p = self.palette();
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(p.page)
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+            )
+            .show(ctx, |ui| {
+                if self.result.is_none() && !self.scanning() {
+                    self.empty_state(ui);
+                    return;
+                }
+                self.tabs(ui, &p);
+                ui.add_space(6.0);
+                match self.tab {
+                    Tab::Overview => self.overview_tab(ui, &p),
+                    Tab::Plan => self.plan_tab(ui, &p),
+                    Tab::Result => self.result_tab(ui, &p),
+                }
             });
-            ui.separator();
-            match self.tab {
-                Tab::Overview => self.overview_tab(ui),
-                Tab::Plan => self.plan_tab(ui),
-                Tab::Result => self.result_tab(ui),
-            }
-        });
+    }
+}
+
+impl App {
+    /// 分段式标签栏：选中项用主色底 + 白字，未选中用次级文字。
+    fn tabs(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        egui::Frame::none()
+            .fill(p.card)
+            .stroke(egui::Stroke::new(1.0_f32, p.line))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(egui::Margin::same(3.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for (tab, label) in [
+                        (Tab::Overview, "概览"),
+                        (Tab::Plan, "清理计划"),
+                        (Tab::Result, "删除结果"),
+                    ] {
+                        let selected = self.tab == tab;
+                        let (fill, ink) = if selected {
+                            (p.accent, p.on_accent)
+                        } else {
+                            (egui::Color32::TRANSPARENT, p.secondary)
+                        };
+                        let btn = egui::Button::new(egui::RichText::new(label).color(ink))
+                            .fill(fill)
+                            .stroke(egui::Stroke::NONE)
+                            .rounding(egui::Rounding::same(6.0));
+                        if ui.add(btn).clicked() {
+                            self.tab = tab;
+                        }
+                    }
+                });
+            });
     }
 }
 
@@ -365,10 +429,22 @@ impl eframe::App for App {
 
 impl App {
     fn top_panel(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("controls").show(ctx, |ui| {
-            ui.add_space(6.0);
+        let p = self.palette();
+        egui::TopBottomPanel::top("controls")
+            .frame(
+                egui::Frame::none()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                    .stroke(egui::Stroke::new(1.0_f32, p.line)),
+            )
+            .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("磁盘分析清理工具");
+                ui.label(
+                    egui::RichText::new("磁盘分析清理工具")
+                        .size(18.0)
+                        .strong()
+                        .color(p.ink),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if self.dark { "浅色" } else { "深色" };
                     if ui
@@ -377,24 +453,26 @@ impl App {
                         .clicked()
                     {
                         self.dark = !self.dark;
-                        apply_theme(ctx, self.dark);
+                        theme::apply(ctx, self.dark);
+                        theme::apply_typography(ctx);
                     }
                     ui.label(
                         egui::RichText::new("全部操作均在本地完成，不会上传任何数据")
                             .small()
-                            .weak(),
+                            .color(p.muted),
                     );
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(6.0);
 
             ui.horizontal(|ui| {
-                ui.label("扫描目录：");
-                let buttons_w = 160.0;
+                ui.label(egui::RichText::new("扫描目录").color(p.secondary));
+                let buttons_w = 170.0;
                 let w = (ui.available_width() - buttons_w).max(200.0);
                 ui.add_sized(
-                    [w, 22.0],
-                    egui::TextEdit::singleline(&mut self.root_input),
+                    [w, 24.0],
+                    egui::TextEdit::singleline(&mut self.root_input)
+                        .margin(egui::vec2(8.0, 3.0)),
                 );
                 if ui.button("浏览…").clicked() {
                     if let Some(dir) = rfd::FileDialog::new()
@@ -409,41 +487,47 @@ impl App {
                     if ui.button("停止").clicked() {
                         self.cancel_scan();
                     }
-                } else if ui
-                    .add_enabled(!self.busy(), egui::Button::new("开始扫描"))
-                    .clicked()
-                {
-                    self.start_scan(ctx);
+                } else {
+                    let busy = self.busy();
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            theme::primary_button(&p, "开始扫描", !busy),
+                        )
+                        .clicked()
+                    {
+                        self.start_scan(ctx);
+                    }
                 }
             });
 
-            ui.add_space(2.0);
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label("大文件阈值");
-                ui.add_sized([80.0, 20.0], egui::TextEdit::singleline(&mut self.min_size_text));
-                ui.separator();
+                ui.label(egui::RichText::new("大文件阈值").color(p.secondary));
+                ui.add_sized([84.0, 22.0], egui::TextEdit::singleline(&mut self.min_size_text));
+                ui.add_space(6.0);
 
                 ui.checkbox(&mut self.older_enabled, "只看");
                 ui.add_enabled(
                     self.older_enabled,
                     egui::DragValue::new(&mut self.older_days).range(1..=36500),
                 );
-                ui.label("天未修改");
+                ui.label(egui::RichText::new("天未修改").color(p.secondary));
 
-                ui.separator();
+                ui.add_space(6.0);
                 ui.checkbox(&mut self.dupes, "检测重复文件");
-                ui.label("≥");
-                ui.add_sized([66.0, 20.0], egui::TextEdit::singleline(&mut self.min_dup_text));
+                ui.label(egui::RichText::new("≥").color(p.secondary));
+                ui.add_sized([70.0, 22.0], egui::TextEdit::singleline(&mut self.min_dup_text));
 
-                ui.separator();
-                ui.label("排行榜");
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("排行榜").color(p.secondary));
                 ui.add(egui::DragValue::new(&mut self.top_n).range(5..=200));
-                ui.label("条");
+                ui.label(egui::RichText::new("条").color(p.secondary));
 
-                ui.separator();
-                ui.label("排除");
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("排除").color(p.secondary));
                 ui.add_sized(
-                    [180.0, 20.0],
+                    [180.0, 22.0],
                     egui::TextEdit::singleline(&mut self.excludes)
                         .hint_text("如 .git, node_modules"),
                 );
@@ -453,61 +537,105 @@ impl App {
                 progress, started, ..
             } = &self.job
             {
-                ui.add_space(4.0);
+                ui.add_space(8.0);
                 let files = progress.files.load(Ordering::Relaxed);
                 let bytes = progress.bytes.load(Ordering::Relaxed);
                 let phase = progress.phase_text();
                 ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(format!(
-                        "{}：{} 个文件，已统计 {}，用时 {:.0} 秒",
-                        phase,
-                        files,
-                        human_size(bytes),
-                        started.elapsed().as_secs_f64()
-                    ));
+                    ui.add(egui::Spinner::new().color(p.accent_text));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}：{} 个文件，已统计 {}，用时 {:.0} 秒",
+                            phase,
+                            files,
+                            human_size(bytes),
+                            started.elapsed().as_secs_f64()
+                        ))
+                        .color(p.secondary),
+                    );
                 });
-                // 不知道总量，用“已经读到的字节”做不确定进度条。
-                let p = progress.dirs.load(Ordering::Relaxed) as f32;
+                // 不知道总量，用已读目录数做不确定进度条。
+                let dirs = progress.dirs.load(Ordering::Relaxed) as f32;
                 ui.add(
-                    egui::ProgressBar::new((p / (p + 400.0)).min(0.95))
+                    egui::ProgressBar::new((dirs / (dirs + 400.0)).min(0.95))
+                        .fill(p.accent)
                         .desired_height(6.0)
                         .desired_width(f32::INFINITY),
                 );
             }
-            ui.add_space(6.0);
+            ui.add_space(2.0);
         });
     }
 
     fn status_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                if self.busy() {
-                    ui.spinner();
-                }
-                ui.label(egui::RichText::new(&self.status).small());
+        let p = self.palette();
+        egui::TopBottomPanel::bottom("status")
+            .exact_height(28.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+                    .stroke(egui::Stroke::new(1.0_f32, p.line)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    if self.busy() {
+                        ui.add(egui::Spinner::new().color(p.accent_text).size(12.0));
+                    }
+                    ui.label(egui::RichText::new(&self.status).small().color(p.secondary));
+                });
             });
-            ui.add_space(2.0);
-        });
     }
 
     fn empty_state(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(60.0);
+        let p = self.palette();
+        ui.add_space(50.0);
         ui.vertical_centered(|ui| {
-            ui.heading("先选一个目录，扫描看看");
+            ui.label(
+                egui::RichText::new("先选一个目录，扫描看看")
+                    .size(22.0)
+                    .strong()
+                    .color(p.ink),
+            );
             ui.add_space(8.0);
             ui.label(
-                "扫描是只读的：只统计体积、识别临时文件和重复文件，不会删除或修改任何东西。",
+                egui::RichText::new(
+                    "扫描是只读的：只统计体积、识别临时文件和重复文件，不会删除或修改任何东西。",
+                )
+                .color(p.secondary),
             );
-            ui.add_space(16.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label("1. 选择目录并设置阈值");
-                ui.label("2. 扫描后在「清理计划」里逐项勾选");
-                ui.label("3. 确认删除 —— 默认送入回收站，可以还原");
-            });
             ui.add_space(20.0);
-            if ui.button("浏览目录…").clicked() {
+
+            let steps = [
+                ("1", "选择目录并设置阈值"),
+                ("2", "扫描后在「清理计划」里逐项勾选"),
+                ("3", "确认删除 —— 默认送入回收站，可以还原"),
+            ];
+            let width = 380.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(width, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    theme::card_frame(&p).show(ui, |ui| {
+                        ui.set_width(width - 24.0);
+                        ui.vertical(|ui| {
+                            for (n, text) in steps {
+                                ui.horizontal(|ui| {
+                                    badge_number(ui, &p, n);
+                                    ui.label(egui::RichText::new(text).color(p.ink));
+                                });
+                                ui.add_space(6.0);
+                            }
+                        });
+                    });
+                },
+            );
+
+            ui.add_space(20.0);
+            if ui
+                .add(theme::primary_button(&p, "浏览目录…", true))
+                .clicked()
+            {
                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                     self.root_input = dir.display().to_string();
                 }
@@ -516,6 +644,7 @@ impl App {
     }
 
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let p = self.palette();
         let Some(confirm) = &mut self.confirm else {
             return;
         };
@@ -523,41 +652,64 @@ impl App {
         let mut do_delete = false;
         let mut cancel = false;
         let mut permanent_now = confirm.permanent;
-        egui::Window::new("确认删除")
+        egui::Window::new(egui::RichText::new("确认删除").strong())
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::none()
+                    .fill(p.card)
+                    .stroke(egui::Stroke::new(1.0_f32, p.line))
+                    .rounding(egui::Rounding::same(10.0))
+                    .shadow(p.shadow)
+                    .inner_margin(egui::Margin::same(16.0)),
+            )
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "即将 {} {} 项，共 {}。",
-                    if permanent_now { "彻底删除" } else { "移入回收站" },
-                    confirm.count,
-                    human_size(confirm.bytes)
-                ));
-                ui.add_space(6.0);
-                if permanent_now {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(0xe5, 0x39, 0x35),
+                ui.set_min_width(380.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} {} 项，共 {}。",
+                        if permanent_now { "彻底删除" } else { "移入回收站" },
+                        confirm.count,
+                        human_size(confirm.bytes)
+                    ))
+                    .size(15.0)
+                    .color(p.ink),
+                );
+                ui.add_space(8.0);
+                let (tint, ink, text) = if permanent_now {
+                    (
+                        p.risk_bg[2],
+                        p.danger_text,
                         "彻底删除无法恢复，请确认这些文件确实不再需要。",
-                    );
+                    )
                 } else {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
+                    (
+                        p.risk_bg[0],
+                        p.risk[0],
                         "文件会进入回收站，空间在清空回收站后才真正释放。",
-                    );
-                }
-                ui.add_space(6.0);
-                ui.checkbox(&mut permanent_now, "彻底删除（不经过回收站）");
+                    )
+                };
+                egui::Frame::none()
+                    .fill(tint)
+                    .rounding(egui::Rounding::same(6.0))
+                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.label(egui::RichText::new(text).color(ink));
+                    });
                 ui.add_space(10.0);
+                ui.checkbox(&mut permanent_now, "彻底删除（不经过回收站）");
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     if ui.button("取消").clicked() {
                         cancel = true;
                     }
-                    let btn = egui::Button::new(
-                        egui::RichText::new("确认删除").color(egui::Color32::WHITE),
-                    )
-                    .fill(egui::Color32::from_rgb(0xc6, 0x28, 0x28));
+                    let btn = theme::danger_button(
+                        &p,
+                        format!("确认删除这 {} 项", confirm.count),
+                        true,
+                    );
                     if ui.add(btn).clicked() {
                         do_delete = true;
                     }
@@ -580,135 +732,246 @@ impl App {
 // ---------------------------------------------------------------------------
 
 impl App {
-    fn overview_tab(&mut self, ui: &mut egui::Ui) {
+    fn overview_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let Some(res) = &self.result else {
             ui.label("暂无扫描结果。");
             return;
         };
 
+        let plan_total: u64 = res.plan.iter().map(|p| p.size).sum();
+        let total = res.total_bytes.max(1);
+        let reclaim_frac = (plan_total as f32 / total as f32).clamp(0.0, 1.0);
+
         ui.horizontal_wrapped(|ui| {
-            stat_card(ui, "总占用", &human_size(res.total_bytes));
-            stat_card(ui, "文件", &res.total_files.to_string());
-            stat_card(ui, "目录", &res.total_dirs.to_string());
-            stat_card(ui, "清理候选", &res.plan.len().to_string());
+            stat_card(ui, p, "总占用", &human_size(res.total_bytes), None);
+            stat_card(ui, p, "文件", &res.total_files.to_string(), None);
+            stat_card(ui, p, "目录", &res.total_dirs.to_string(), None);
             stat_card(
                 ui,
+                p,
+                "清理候选",
+                &res.plan.len().to_string(),
+                Some(p.accent_text),
+            );
+            stat_card(
+                ui,
+                p,
                 "候选合计",
-                &human_size(res.plan.iter().map(|p| p.size).sum()),
+                &human_size(plan_total),
+                Some(p.accent_text),
             );
             if res.errors > 0 {
-                stat_card(ui, "读取失败", &res.errors.to_string());
+                stat_card(
+                    ui,
+                    p,
+                    "读取失败",
+                    &res.errors.to_string(),
+                    Some(p.danger_text),
+                );
             }
             if res.skipped_reparse > 0 {
-                stat_card(ui, "跳过链接", &res.skipped_reparse.to_string());
+                stat_card(ui, p, "跳过链接", &res.skipped_reparse.to_string(), None);
             }
         });
+
         ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(format!("扫描根目录：{}", res.root.display()))
-                .small()
-                .weak(),
-        );
-        ui.add_space(4.0);
-        ui.separator();
-
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add_space(4.0);
-            ui.strong("按文件类型");
-            egui::Grid::new("cats")
-                .num_columns(3)
-                .striped(true)
-                .spacing([24.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new("类型").weak());
-                    ui.label(egui::RichText::new("文件数").weak());
-                    ui.label(egui::RichText::new("占用").weak());
-                    ui.end_row();
-                    for (cat, n, b) in &res.categories {
-                        ui.label(cat);
-                        ui.label(n.to_string());
-                        ui.label(human_size(*b));
-                        ui.end_row();
-                    }
+        egui::Frame::none()
+            .fill(p.card)
+            .stroke(egui::Stroke::new(1.0_f32, p.line))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(egui::Margin::symmetric(12.0, 10.0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("可释放占比")
+                            .small()
+                            .color(p.muted),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{:.1}%", reclaim_frac * 100.0))
+                            .strong()
+                            .color(p.ink),
+                    );
                 });
-
-            ui.add_space(12.0);
-            ui.strong(format!("占用最大的扩展名 Top {}", res.top_extensions.len()));
-            egui::Grid::new("exts")
-                .num_columns(3)
-                .striped(true)
-                .spacing([24.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new("扩展名").weak());
-                    ui.label(egui::RichText::new("文件数").weak());
-                    ui.label(egui::RichText::new("占用").weak());
-                    ui.end_row();
-                    for (ext, n, b) in &res.top_extensions {
-                        ui.label(ext);
-                        ui.label(n.to_string());
-                        ui.label(human_size(*b));
-                        ui.end_row();
-                    }
-                });
-
-            ui.add_space(12.0);
-            ui.strong("占用最大的目录");
-            ui.label(
-                egui::RichText::new("已包含子目录的递归体积")
+                ui.add_space(4.0);
+                theme::proportion_bar(ui, p, reclaim_frac, ui.available_width());
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "扫描根目录：{}",
+                        res.root.display()
+                    ))
                     .small()
-                    .weak(),
-            );
-            egui::Grid::new("dirs")
-                .num_columns(2)
-                .striped(true)
-                .spacing([16.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new("占用").weak());
-                    ui.label(egui::RichText::new("目录").weak());
-                    ui.end_row();
-                    for (p, b) in &res.largest_dirs {
-                        ui.label(human_size(*b));
-                        ui.label(p.display().to_string());
-                        ui.end_row();
-                    }
-                });
+                    .color(p.muted),
+                );
+            });
 
-            ui.add_space(12.0);
-            ui.strong("最大的文件");
-            egui::Grid::new("files")
-                .num_columns(2)
-                .striped(true)
-                .spacing([16.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new("占用").weak());
-                    ui.label(egui::RichText::new("文件").weak());
-                    ui.end_row();
-                    for (p, b) in &res.largest_files {
-                        ui.label(human_size(*b));
-                        ui.label(p.display().to_string());
-                        ui.end_row();
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(10.0);
+                // 左右两栏：左栏是「按什么分类」，右栏是「大在哪」。
+                ui.columns(2, |cols| {
+                    let bar_w = (cols[0].available_width() - 210.0).clamp(60.0, 320.0);
+
+                    section_title(&mut cols[0], p, "按文件类型");
+                    let max_cat = res
+                        .categories
+                        .iter()
+                        .map(|(_, _, b)| *b)
+                        .max()
+                        .unwrap_or(1)
+                        .max(1);
+                    data_grid(&mut cols[0], p, "cats", &["类型", "文件数", "占用"], |ui| {
+                        for (cat, n, b) in &res.categories {
+                            ui.label(egui::RichText::new(cat).color(p.ink));
+                            ui.label(
+                                egui::RichText::new(n.to_string())
+                                    .color(p.secondary)
+                                    .monospace(),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(human_size(*b))
+                                        .color(p.ink)
+                                        .monospace(),
+                                );
+                                theme::proportion_bar(ui, p, *b as f32 / max_cat as f32, bar_w);
+                            });
+                            ui.end_row();
+                        }
+                    });
+
+                    cols[0].add_space(16.0);
+                    section_title(
+                        &mut cols[0],
+                        p,
+                        &format!("占用最大的扩展名 Top {}", res.top_extensions.len()),
+                    );
+                    let max_ext = res
+                        .top_extensions
+                        .iter()
+                        .map(|(_, _, b)| *b)
+                        .max()
+                        .unwrap_or(1)
+                        .max(1);
+                    data_grid(&mut cols[0], p, "exts", &["扩展名", "文件数", "占用"], |ui| {
+                        for (ext, n, b) in &res.top_extensions {
+                            ui.label(egui::RichText::new(ext).color(p.ink));
+                            ui.label(
+                                egui::RichText::new(n.to_string())
+                                    .color(p.secondary)
+                                    .monospace(),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(human_size(*b))
+                                        .color(p.ink)
+                                        .monospace(),
+                                );
+                                theme::proportion_bar(ui, p, *b as f32 / max_ext as f32, bar_w);
+                            });
+                            ui.end_row();
+                        }
+                    });
+
+                    section_title(&mut cols[1], p, "占用最大的目录");
+                    cols[1].label(
+                        egui::RichText::new("已包含子目录的递归体积")
+                            .small()
+                            .color(p.muted),
+                    );
+                    let max_dir = res
+                        .largest_dirs
+                        .iter()
+                        .map(|(_, b)| *b)
+                        .max()
+                        .unwrap_or(1)
+                        .max(1);
+                    for (path, b) in &res.largest_dirs {
+                        cols[1].horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(human_size(*b)).color(p.ink).monospace(),
+                            );
+                            theme::proportion_bar(ui, p, *b as f32 / max_dir as f32, bar_w);
+                        });
+                        cols[1].add(
+                            egui::Label::new(
+                                egui::RichText::new(path.display().to_string())
+                                    .small()
+                                    .color(p.secondary),
+                            )
+                            .truncate(),
+                        );
+                        cols[1].add_space(4.0);
+                    }
+
+                    cols[1].add_space(12.0);
+                    section_title(&mut cols[1], p, "最大的文件");
+                    let max_file = res
+                        .largest_files
+                        .iter()
+                        .map(|(_, b)| *b)
+                        .max()
+                        .unwrap_or(1)
+                        .max(1);
+                    for (path, b) in &res.largest_files {
+                        cols[1].horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(human_size(*b)).color(p.ink).monospace(),
+                            );
+                            theme::proportion_bar(ui, p, *b as f32 / max_file as f32, bar_w);
+                        });
+                        cols[1].add(
+                            egui::Label::new(
+                                egui::RichText::new(path.display().to_string())
+                                    .small()
+                                    .color(p.secondary),
+                            )
+                            .truncate(),
+                        );
+                        cols[1].add_space(4.0);
                     }
                 });
-            ui.add_space(8.0);
-        });
+                ui.add_space(12.0);
+            });
     }
 
-    fn plan_tab(&mut self, ui: &mut egui::Ui) {
+    fn plan_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let visible = self.visible_indices();
         let (sel_n, sel_b) = self.selection_stats();
 
         ui.horizontal_wrapped(|ui| {
-            ui.label("风险：");
-            ui.checkbox(&mut self.risk_filter[0], "低");
-            ui.checkbox(&mut self.risk_filter[1], "中");
-            ui.checkbox(&mut self.risk_filter[2], "高");
-            ui.separator();
-            ui.label("搜索：");
+            ui.label(egui::RichText::new("风险").color(p.secondary));
+            for (i, label) in ["低", "中", "高"].iter().enumerate() {
+                let on = self.risk_filter[i];
+                let (fill, ink, stroke) = if on {
+                    (p.risk_bg[i], p.risk[i], p.risk[i].gamma_multiply(0.5))
+                } else {
+                    (p.card, p.muted, p.line)
+                };
+                let btn = egui::Button::new(
+                    egui::RichText::new(*label).color(ink).size(12.5).strong(),
+                )
+                .fill(fill)
+                .stroke(egui::Stroke::new(1.0_f32, stroke))
+                .rounding(egui::Rounding::same(9.0))
+                .min_size(egui::vec2(30.0, 20.0));
+                if ui
+                    .add(btn)
+                    .on_hover_text(if on { "点击隐藏该风险等级" } else { "点击显示该风险等级" })
+                    .clicked()
+                {
+                    self.risk_filter[i] = !on;
+                }
+            }
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("搜索").color(p.secondary));
             ui.add_sized(
-                [200.0, 20.0],
+                [210.0, 22.0],
                 egui::TextEdit::singleline(&mut self.search).hint_text("路径或依据关键字"),
             );
-            ui.separator();
+            ui.add_space(8.0);
             if ui.button("勾选可见").clicked() {
                 if let Some(res) = &mut self.result {
                     for &i in &visible {
@@ -736,7 +999,6 @@ impl App {
                     }
                 }
             }
-            ui.separator();
             if ui.button("导出计划 CSV…").clicked() {
                 if let Some(res) = &self.result {
                     if let Some(path) = rfd::FileDialog::new()
@@ -753,15 +1015,11 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can_delete = sel_n > 0 && !self.busy();
-                let btn = egui::Button::new(
-                    egui::RichText::new(format!("删除已选（{sel_n} 项，{}）", human_size(sel_b)))
-                        .color(egui::Color32::WHITE),
-                )
-                .fill(if can_delete {
-                    egui::Color32::from_rgb(0xc6, 0x28, 0x28)
-                } else {
-                    egui::Color32::from_gray(70)
-                });
+                let btn = theme::danger_button(
+                    p,
+                    format!("删除已选（{sel_n} 项，{}）", human_size(sel_b)),
+                    can_delete,
+                );
                 if ui.add_enabled(can_delete, btn).clicked() {
                     self.confirm = Some(DeleteConfirm {
                         count: sel_n,
@@ -772,6 +1030,7 @@ impl App {
             });
         });
 
+        ui.add_space(4.0);
         ui.label(
             egui::RichText::new(format!(
                 "共 {} 项候选，当前显示 {} 项。勾选即表示同意删除，默认送入回收站。",
@@ -779,139 +1038,206 @@ impl App {
                 visible.len()
             ))
             .small()
-            .weak(),
+            .color(p.muted),
         );
-        ui.add_space(4.0);
-        ui.separator();
+        ui.add_space(6.0);
 
         let Some(res) = &mut self.result else {
             return;
         };
         if res.plan.is_empty() {
-            ui.add_space(20.0);
+            ui.add_space(24.0);
             ui.vertical_centered(|ui| {
-                ui.label("没有发现候选项目。可以调低大文件阈值，或开启「N 天未修改」再扫一次。");
+                ui.label(
+                    egui::RichText::new(
+                        "没有发现候选项目。可以调低大文件阈值，或开启「N 天未修改」再扫一次。",
+                    )
+                    .color(p.secondary),
+                );
             });
             return;
         }
 
         use egui_extras::{Column, TableBuilder};
-        let row_h = 22.0;
+        let row_h = 24.0;
         // 表格宽度必须在这里（面板上下文）算好：滚动区/表格内部的
         // available_width() 会给出无穷大或带滚动条余量的值，直接用会撑出窗口。
         let avail = ui.available_width().max(720.0);
         let spacing = ui.spacing().item_spacing.x;
-        let fixed_cols = 26.0 + 76.0 + 40.0 + 176.0 + 40.0 + 120.0;
+        let fixed_cols = 26.0 + 80.0 + 44.0 + 176.0 + 56.0 + 120.0;
         // 7 列之间有 6 个间隙，再给纵向滚动条留 14px。
         let gaps = spacing * 6.0 + 14.0;
         let path_w = (avail - fixed_cols - gaps).clamp(140.0, 900.0);
         let table_w = path_w + fixed_cols + gaps;
-        // 用固定 id 的表格状态：窗口变窄时旧的列宽会被保留，需要每次重置，
-        // 否则用户调整过一次列宽后布局就不再自适应。
-        TableBuilder::new(ui)
-            .id_salt(("plan_table", table_w as i32))
-            .striped(true)
-            .resizable(true)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::exact(26.0))
-            .column(Column::exact(76.0))
-            .column(Column::exact(40.0))
-            .column(Column::exact(path_w).clip(true))
-            .column(Column::exact(176.0).clip(true))
-            .column(Column::exact(40.0))
-            .column(Column::exact(120.0))
-            .header(24.0, |mut header| {
-                for title in ["", "占用", "类型", "路径", "判断依据", "风险", "修改时间"] {
-                    header.col(|ui| {
-                        ui.strong(title);
+
+        let mut new_tab = None;
+        egui::Frame::none()
+            .fill(p.card)
+            .stroke(egui::Stroke::new(1.0_f32, p.line))
+            .rounding(egui::Rounding::same(8.0))
+            .inner_margin(egui::Margin::same(4.0))
+            .show(ui, |ui| {
+                // 用固定 id 的表格状态：窗口变窄时旧的列宽会被保留，需要每次重置，
+                // 否则用户调整过一次列宽后布局就不再自适应。
+                TableBuilder::new(ui)
+                    .id_salt(("plan_table", table_w as i32))
+                    .striped(true)
+                    .resizable(true)
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                    .column(Column::exact(26.0))
+                    .column(Column::exact(80.0))
+                    .column(Column::exact(44.0))
+                    .column(Column::exact(path_w).clip(true))
+                    .column(Column::exact(176.0).clip(true))
+                    .column(Column::exact(56.0))
+                    .column(Column::exact(120.0))
+                    .header(26.0, |mut header| {
+                        for title in ["", "占用", "类型", "路径", "判断依据", "风险", "修改时间"] {
+                            header.col(|ui| {
+                                let rect = ui.max_rect();
+                                ui.painter().rect_filled(
+                                    rect.expand2(egui::vec2(4.0, 3.0)),
+                                    egui::Rounding::same(4.0),
+                                    p.header_bg,
+                                );
+                                ui.label(
+                                    egui::RichText::new(title)
+                                        .strong()
+                                        .size(12.5)
+                                        .color(p.secondary),
+                                );
+                            });
+                        }
+                    })
+                    .body(|body| {
+                        body.rows(row_h, visible.len(), |mut row| {
+                            let idx = visible[row.index()];
+                            let item = &mut res.plan[idx];
+                            row.set_selected(item.approved);
+                            row.col(|ui| {
+                                let mut on = item.approved;
+                                if ui.checkbox(&mut on, "").changed() {
+                                    new_tab = Some((idx, on));
+                                }
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    egui::RichText::new(human_size(item.size))
+                                        .monospace()
+                                        .color(p.ink),
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    egui::RichText::new(item.kind.label()).color(p.secondary),
+                                );
+                            });
+                            row.col(|ui| {
+                                let text = item.path.display().to_string();
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(text.clone()).color(p.ink),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(text);
+                            });
+                            row.col(|ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&item.reason)
+                                            .color(p.secondary)
+                                            .size(13.0),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&item.reason);
+                            });
+                            row.col(|ui| {
+                                theme::risk_badge(ui, p, item.risk);
+                            });
+                            row.col(|ui| {
+                                ui.label(
+                                    egui::RichText::new(item.mtime_text())
+                                        .small()
+                                        .color(p.muted),
+                                );
+                            });
+                        });
                     });
-                }
-            })
-            .body(|body| {
-                body.rows(row_h, visible.len(), |mut row| {
-                    let idx = visible[row.index()];
-                    let item = &mut res.plan[idx];
-                    row.col(|ui| {
-                        ui.checkbox(&mut item.approved, "");
-                    });
-                    row.col(|ui| {
-                        ui.label(human_size(item.size));
-                    });
-                    row.col(|ui| {
-                        ui.label(item.kind.label());
-                    });
-                    row.col(|ui| {
-                        let text = item.path.display().to_string();
-                        ui.add(egui::Label::new(text).truncate())
-                            .on_hover_text(item.path.display().to_string());
-                    });
-                    row.col(|ui| {
-                        ui.add(egui::Label::new(&item.reason).truncate())
-                            .on_hover_text(&item.reason);
-                    });
-                    row.col(|ui| {
-                        ui.colored_label(item.risk.color(), item.risk.label());
-                    });
-                    row.col(|ui| {
-                        ui.label(egui::RichText::new(item.mtime_text()).small().weak());
-                    });
-                });
             });
+        if let Some((idx, on)) = new_tab {
+            res.plan[idx].approved = on;
+        }
     }
-    fn result_tab(&mut self, ui: &mut egui::Ui) {
+
+    fn result_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let Some(outcome) = &self.outcome else {
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| ui.label("还没有执行过删除。"));
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("还没有执行过删除。").color(p.secondary));
+            });
             return;
         };
 
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(
-                egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                format!("成功 {} 项", outcome.deleted.len()),
+            result_pill(ui, p, p.risk_bg[0], p.risk[0], &format!("成功 {} 项", outcome.deleted.len()));
+            ui.label(
+                egui::RichText::new(format!("释放 {}", human_size(outcome.freed)))
+                    .color(p.secondary),
             );
-            ui.label(format!("释放 {}", human_size(outcome.freed)));
+            ui.add_space(8.0);
             if !outcome.failed.is_empty() {
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xe5, 0x39, 0x35),
-                    format!("失败 {} 项", outcome.failed.len()),
+                result_pill(
+                    ui,
+                    p,
+                    p.risk_bg[2],
+                    p.danger_text,
+                    &format!("失败 {} 项", outcome.failed.len()),
                 );
             }
             if !outcome.skipped.is_empty() {
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xfb, 0x8c, 0x00),
-                    format!("跳过 {} 项", outcome.skipped.len()),
+                result_pill(
+                    ui,
+                    p,
+                    p.risk_bg[1],
+                    p.risk[1],
+                    &format!("跳过 {} 项", outcome.skipped.len()),
                 );
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(10.0);
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
             if !outcome.skipped.is_empty() {
-                ui.strong("跳过的项目");
+                section_title(ui, p, "跳过的项目");
                 ui.label(
                     egui::RichText::new("被系统保护，或文件在扫描后被改动 / 已不存在。")
                         .small()
-                        .weak(),
+                        .color(p.muted),
                 );
-                for (p, why) in &outcome.skipped {
-                    ui.label(format!("• {}  ——  {}", p.display(), why));
+                ui.add_space(4.0);
+                for (path, why) in &outcome.skipped {
+                    path_line(ui, p, path, why, p.risk[1]);
                 }
-                ui.add_space(8.0);
+                ui.add_space(10.0);
             }
             if !outcome.failed.is_empty() {
-                ui.strong("失败的项目");
-                for (p, why) in &outcome.failed {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(0xe5, 0x39, 0x35),
-                        format!("• {}  ——  {}", p.display(), why),
-                    );
+                section_title(ui, p, "失败的项目");
+                ui.add_space(4.0);
+                for (path, why) in &outcome.failed {
+                    path_line(ui, p, path, why, p.danger_text);
                 }
-                ui.add_space(8.0);
+                ui.add_space(10.0);
             }
-            ui.strong("已删除");
-            for p in &outcome.deleted {
-                ui.label(format!("• {}", p.display()));
+            section_title(ui, p, "已删除");
+            ui.add_space(4.0);
+            for path in &outcome.deleted {
+                ui.label(
+                    egui::RichText::new(format!("•  {}", path.display())).color(p.secondary),
+                );
             }
         });
     }
@@ -1008,29 +1334,86 @@ fn selftest(root: &str, with_delete: bool) {
     }
 }
 
-fn stat_card(ui: &mut egui::Ui, title: &str, value: &str) {
-    egui::Frame::group(ui.style())
-        .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+fn stat_card(ui: &mut egui::Ui, p: &Palette, title: &str, value: &str, tint: Option<egui::Color32>) {
+    egui::Frame::none()
+        .fill(p.card)
+        .stroke(egui::Stroke::new(1.0_f32, p.line))
+        .rounding(egui::Rounding::same(8.0))
+        .inner_margin(egui::Margin::symmetric(14.0, 8.0))
         .show(ui, |ui| {
+            ui.set_min_width(96.0);
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new(title).small().weak());
-                ui.label(egui::RichText::new(value).size(18.0).strong());
+                ui.label(egui::RichText::new(title).small().color(p.muted));
+                ui.add_space(1.0);
+                ui.label(
+                    egui::RichText::new(value)
+                        .size(19.0)
+                        .strong()
+                        .color(tint.unwrap_or(p.ink)),
+                );
             });
         });
 }
 
-/// 应用主题。egui 0.29 会优先跟随系统主题，必须显式设置 ThemePreference，
-/// 否则系统是浅色时自定义的深色视觉会被覆盖。
-fn apply_theme(ctx: &egui::Context, dark: bool) {
-    ctx.set_theme(if dark {
-        egui::ThemePreference::Dark
-    } else {
-        egui::ThemePreference::Light
-    });
-    ctx.set_visuals(if dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
+fn section_title(ui: &mut egui::Ui, p: &Palette, text: &str) {
+    ui.label(egui::RichText::new(text).size(14.5).strong().color(p.ink));
+}
+
+/// 带表头的两/三列数据网格，斑马纹与主题一致。
+fn data_grid(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: &str,
+    headers: &[&str],
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Grid::new(id)
+        .num_columns(headers.len())
+        .striped(true)
+        .spacing([20.0, 6.0])
+        .show(ui, |ui| {
+            for h in headers {
+                ui.label(egui::RichText::new(*h).small().strong().color(p.muted));
+            }
+            ui.end_row();
+            body(ui);
+        });
+}
+
+fn badge_number(ui: &mut egui::Ui, p: &Palette, n: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+    ui.painter()
+        .circle_filled(rect.center(), 9.0, p.accent_soft);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        n,
+        egui::FontId::proportional(11.0),
+        p.accent_text,
+    );
+}
+
+fn result_pill(ui: &mut egui::Ui, _p: &Palette, bg: egui::Color32, ink: egui::Color32, text: &str) {
+    egui::Frame::none()
+        .fill(bg)
+        .rounding(egui::Rounding::same(10.0))
+        .inner_margin(egui::Margin::symmetric(9.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).color(ink).size(12.5).strong());
+        });
+}
+
+fn path_line(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    path: &std::path::Path,
+    why: &str,
+    ink: egui::Color32,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new("•").color(ink));
+        ui.label(egui::RichText::new(path.display().to_string()).color(p.ink));
+        ui.label(egui::RichText::new(format!("— {why}")).small().color(ink));
     });
 }
 

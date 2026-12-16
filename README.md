@@ -40,7 +40,7 @@ build.bat
 target\release\disk-analyzer-gui.exe --scan "D:\下载"
 ```
 
-界面分三页：**概览**（体积分布、最大目录/文件）、**清理计划**（可勾选表格，按风险着色，支持搜索/筛选/导出 CSV）、**删除结果**。详见 [rust/README.md](rust/README.md)。
+界面默认浅色（白底，可切深色），分三页：**概览**（体积分布、最大目录/文件）、**清理计划**（可勾选表格，按风险着色，支持搜索/筛选/导出 CSV）、**删除结果**。详见 [rust/README.md](rust/README.md)。
 
 ## 安装
 

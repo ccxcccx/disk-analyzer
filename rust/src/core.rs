@@ -32,13 +32,6 @@ impl Risk {
             Risk::High => "高",
         }
     }
-    pub fn color(self) -> egui::Color32 {
-        match self {
-            Risk::Low => egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-            Risk::Medium => egui::Color32::from_rgb(0xfb, 0x8c, 0x00),
-            Risk::High => egui::Color32::from_rgb(0xe5, 0x39, 0x35),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
