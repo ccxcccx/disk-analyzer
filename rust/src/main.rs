@@ -35,6 +35,10 @@ fn main() -> eframe::Result<()> {
     } else {
         None
     };
+    // `--check-all` 扫描完成后预勾选所有候选，用于验证勾选态界面。
+    let check_all = args.iter().any(|a| a == "--check-all");
+    // `--dark` 以深色主题启动。
+    let dark = args.iter().any(|a| a == "--dark");
     // `--tab overview|plan|result` 指定启动后停在哪一页（配合 --scan 做截图验证）。
     let start_tab = args
         .iter()
@@ -57,7 +61,9 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "磁盘分析清理工具",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, auto_scan, start_tab)))),
+        Box::new(move |cc| {
+            Ok(Box::new(App::new(cc, auto_scan, start_tab, check_all, dark)))
+        }),
     )
 }
 
@@ -105,6 +111,8 @@ struct App {
     auto_scan: Option<String>,
     /// 用 `--tab` 指定了起始页时不自动跳转。
     keep_tab: Option<Tab>,
+    /// `--check-all`：扫描完成后预勾选全部候选。
+    check_all: bool,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -119,9 +127,10 @@ impl App {
         cc: &eframe::CreationContext<'_>,
         auto_scan: Option<String>,
         start_tab: Option<Tab>,
+        check_all: bool,
+        dark: bool,
     ) -> Self {
         install_fonts(&cc.egui_ctx);
-        let dark = false;
         theme::apply(&cc.egui_ctx, dark);
         theme::apply_typography(&cc.egui_ctx);
 
@@ -147,6 +156,7 @@ impl App {
             dark,
             auto_scan,
             keep_tab: start_tab,
+            check_all,
         };
         app
     }
@@ -261,6 +271,11 @@ impl App {
                                 res.plan.len()
                             );
                             sort_plan(&mut res.plan);
+                            if self.check_all {
+                                for it in &mut res.plan {
+                                    it.approved = true;
+                                }
+                            }
                             self.result = Some(res);
                             if self.keep_tab.is_none() {
                                 self.tab = Tab::Plan;
@@ -971,7 +986,13 @@ impl App {
                 [210.0, 22.0],
                 egui::TextEdit::singleline(&mut self.search).hint_text("路径或依据关键字"),
             );
-            ui.add_space(8.0);
+        });
+
+        // 批量操作与删除分开成两行：删除按钮曾放在 horizontal_wrapped 的
+        // right_to_left 子布局里，一旦前面控件把行占满，子布局分到的宽度
+        // 就变成 0，按钮被裁掉看不见。
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
             if ui.button("勾选可见").clicked() {
                 if let Some(res) = &mut self.result {
                     for &i in &visible {
@@ -1013,6 +1034,7 @@ impl App {
                     }
                 }
             }
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can_delete = sel_n > 0 && !self.busy();
                 let btn = theme::danger_button(
@@ -1020,12 +1042,31 @@ impl App {
                     format!("删除已选（{sel_n} 项，{}）", human_size(sel_b)),
                     can_delete,
                 );
+                // 禁用态在浅色主题下与白底几乎同色，靠边框撑出轮廓。
+                let btn = if can_delete {
+                    btn
+                } else {
+                    btn.stroke(egui::Stroke::new(1.0_f32, p.line))
+                };
                 if ui.add_enabled(can_delete, btn).clicked() {
                     self.confirm = Some(DeleteConfirm {
                         count: sel_n,
                         bytes: sel_b,
                         permanent: false,
                     });
+                }
+                if sel_n == 0 {
+                    ui.label(
+                        egui::RichText::new("先勾选要删除的项目")
+                            .small()
+                            .color(p.muted),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(format!("已选 {} 项", sel_n))
+                            .small()
+                            .color(p.secondary),
+                    );
                 }
             });
         });
@@ -1113,14 +1154,28 @@ impl App {
                         body.rows(row_h, visible.len(), |mut row| {
                             let idx = visible[row.index()];
                             let item = &mut res.plan[idx];
-                            row.set_selected(item.approved);
+                            // 不用 row.set_selected()：它填的是 selection.bg_fill（深蓝），
+                            // 整行文字会被盖住看不清。改成每列自己铺一层浅色底，
+                            // 单元格是逐列绘制的，所以每列都要画一次才能连成整行。
+                            let approved = item.approved;
+                            let cell = |ui: &mut egui::Ui| {
+                                if approved {
+                                    ui.painter().rect_filled(
+                                        ui.max_rect().expand2(egui::vec2(4.0, 4.0)),
+                                        egui::Rounding::ZERO,
+                                        p.row_selected,
+                                    );
+                                }
+                            };
                             row.col(|ui| {
-                                let mut on = item.approved;
+                                cell(ui);
+                                let mut on = approved;
                                 if ui.checkbox(&mut on, "").changed() {
                                     new_tab = Some((idx, on));
                                 }
                             });
                             row.col(|ui| {
+                                cell(ui);
                                 ui.label(
                                     egui::RichText::new(human_size(item.size))
                                         .monospace()
@@ -1128,11 +1183,13 @@ impl App {
                                 );
                             });
                             row.col(|ui| {
+                                cell(ui);
                                 ui.label(
                                     egui::RichText::new(item.kind.label()).color(p.secondary),
                                 );
                             });
                             row.col(|ui| {
+                                cell(ui);
                                 let text = item.path.display().to_string();
                                 ui.add(
                                     egui::Label::new(
@@ -1143,6 +1200,7 @@ impl App {
                                 .on_hover_text(text);
                             });
                             row.col(|ui| {
+                                cell(ui);
                                 ui.add(
                                     egui::Label::new(
                                         egui::RichText::new(&item.reason)
@@ -1154,9 +1212,11 @@ impl App {
                                 .on_hover_text(&item.reason);
                             });
                             row.col(|ui| {
+                                cell(ui);
                                 theme::risk_badge(ui, p, item.risk);
                             });
                             row.col(|ui| {
+                                cell(ui);
                                 ui.label(
                                     egui::RichText::new(item.mtime_text())
                                         .small()

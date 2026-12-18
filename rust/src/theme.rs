@@ -28,6 +28,9 @@ pub struct Palette {
     pub stripe: Color32,
     /// 表头底色
     pub header_bg: Color32,
+    /// 表格中「已勾选」行的底色。浅色底 + 深色文字，
+    /// 不能用 selection.bg_fill（那是深蓝，会把整行文字盖住）。
+    pub row_selected: Color32,
     /// 禁用控件底色与文字
     pub disabled_bg: Color32,
     pub disabled_ink: Color32,
@@ -68,6 +71,7 @@ impl Palette {
             card: rgb(0x1c1f24),
             stripe: rgb(0x20252b),
             header_bg: rgb(0x2a3038),
+            row_selected: rgb(0x233650),
             disabled_bg: rgb(0x23282f),
             disabled_ink: rgb(0x6b7480),
             line: rgb(0x2a2e35),
@@ -102,6 +106,7 @@ impl Palette {
             card: rgb(0xffffff),
             stripe: rgb(0xf6f8fa),
             header_bg: rgb(0xe9eef3),
+            row_selected: rgb(0xe3ecf7),
             disabled_bg: rgb(0xeef1f4),
             disabled_ink: rgb(0x7b8494),
             line: rgb(0xdfe5ea),
